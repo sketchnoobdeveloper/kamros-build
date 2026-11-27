@@ -1,0 +1,169 @@
+name: Release AAB (signed)
+
+# Builds a signed Android App Bundle from the private KamRos source and, when a
+# Play service account is configured, uploads it to the internal track.
+# No application source lives in this public repository.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Branch, tag or commit in the private KamRos repository'
+        required: false
+        default: 'ui/premium-motion'
+        type: string
+      upload_to_play:
+        description: 'Upload the AAB to the Play internal track'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_REPO: sketchnoobdeveloper/KamRos
+  SOURCE_DIR: source
+  PACKAGE_NAME: snd.kamros
+
+jobs:
+  bundle:
+    name: Build signed AAB
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Validate source token
+        shell: bash
+        env:
+          PRIVATE_REPO_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          if [ -z "${PRIVATE_REPO_TOKEN}" ]; then
+            echo "::error::PRIVATE_REPO_TOKEN is missing."
+            exit 1
+          fi
+          if [ -z "${{ secrets.KAMROS_KEYSTORE_B64 }}" ]; then
+            echo "::error::KAMROS_KEYSTORE_B64 is missing, cannot sign a release build."
+            exit 1
+          fi
+
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ inputs.source_ref || 'main' }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: ${{ env.SOURCE_DIR }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: source/android/**/*.gradle.kts
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V | tail -1)
+          export PATH="$(dirname "$SDKMANAGER"):$PATH"
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Decode upload keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.KAMROS_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          test -s "$RUNNER_TEMP/upload.jks"
+
+      - name: Configure release properties
+        shell: bash
+        working-directory: source/android
+        env:
+          SUPA_URL: ${{ secrets.KAMROS_SUPABASE_URL }}
+          ANON_KEY: ${{ secrets.KAMROS_ANON_KEY }}
+          WORKER: ${{ secrets.KAMROS_WORKER_URL }}
+          STORE_PASSWORD: ${{ secrets.KAMROS_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KAMROS_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KAMROS_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -z "${WORKER}" ]; then
+            echo "::error::KAMROS_WORKER_URL is empty, covers and downloads would break."
+            exit 1
+          fi
+          cat > local.properties <<EOF
+          sdk.dir=$SDK_ROOT
+          kamros.supabaseUrl=${SUPA_URL}
+          kamros.anonKey=${ANON_KEY}
+          kamros.workerUrl=${WORKER}
+          kamros.updateUrl=${WORKER}/update.json
+          kamros.storeFile=$RUNNER_TEMP/upload.jks
+          kamros.storePassword=${STORE_PASSWORD}
+          kamros.keyAlias=${KEY_ALIAS}
+          kamros.keyPassword=${KEY_PASSWORD}
+          EOF
+          chmod 600 local.properties
+
+      - name: Bundle release
+        shell: bash
+        working-directory: source/android
+        env:
+          GRADLE_OPTS: >-
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
+            -Dorg.gradle.workers.max=2
+            -Dorg.gradle.parallel=false
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :app:bundleRelease --no-daemon --max-workers=2 --stacktrace
+
+      - name: Collect artifacts
+        shell: bash
+        working-directory: source/android
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp app/build/outputs/bundle/release/app-release.aab "$GITHUB_WORKSPACE/out/"
+          cp app/build/outputs/mapping/release/mapping.txt "$GITHUB_WORKSPACE/out/mapping-${{ github.run_number }}.txt"
+          {
+            echo "### Release bundle"
+            echo "- AAB: $(stat -c %s "$GITHUB_WORKSPACE/out/app-release.aab") bytes"
+            echo "- SHA256: $(sha256sum "$GITHUB_WORKSPACE/out/app-release.aab" | cut -d' ' -f1)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload AAB and mapping
+        uses: actions/upload-artifact@v4
+        with:
+          name: kamros-release-aab
+          path: |
+            out/app-release.aab
+            out/mapping-*.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload to Play internal track
+        if: ${{ inputs.upload_to_play && secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: snd.kamros
+          releaseFiles: out/app-release.aab
+          track: internal
+          status: draft
+          mappingFile: out/mapping-${{ github.run_number }}.txt
