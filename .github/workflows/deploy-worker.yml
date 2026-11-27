@@ -1,0 +1,194 @@
+name: Deploy worker
+
+# Deploys the KamRos Cloudflare Worker from the private source repository.
+# Runs here (public repository) because Actions is not available on the
+# private repository. No source code is stored in this repository.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Branch, tag or commit in the private KamRos repository'
+        required: false
+        default: 'ui/premium-motion'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_REPO: sketchnoobdeveloper/KamRos
+  SOURCE_DIR: source
+
+jobs:
+  deploy:
+    name: Deploy Cloudflare worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      SUPA_URL: ${{ secrets.KAMROS_SUPABASE_URL }}
+      ANON_KEY: ${{ secrets.KAMROS_ANON_KEY }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      SUPABASE_JWT_SECRET: ${{ secrets.SUPABASE_JWT_SECRET }}
+      GOOGLE_DRIVE_API_KEY: ${{ secrets.GOOGLE_DRIVE_API_KEY }}
+
+    steps:
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ inputs.source_ref || 'main' }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: ${{ env.SOURCE_DIR }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID SUPA_URL ANON_KEY SUPABASE_SERVICE_KEY SUPABASE_JWT_SECRET; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is missing. Add it in this repository under Settings > Secrets and variables > Actions."
+              exit 1
+            fi
+          done
+
+      - name: Install
+        working-directory: source/worker
+        run: npm install --no-audit --no-fund
+
+      - name: Ensure KV namespace
+        working-directory: source/worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("fs");
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const file = "wrangler.toml";
+          let toml = fs.readFileSync(file, "utf8");
+          if (!toml.includes("REPLACE_WITH_KV_ID")) {
+            console.log("KV id already present");
+            process.exit(0);
+          }
+          const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+          const base = `https://api.cloudflare.com/client/v4/accounts/${account}/storage/kv/namespaces`;
+          (async () => {
+            const list = await (await fetch(`${base}?per_page=100`, { headers })).json();
+            if (!list.success) throw new Error(JSON.stringify(list.errors));
+            let ns = (list.result || []).find((n) => n.title === "RATE_LIMIT");
+            if (!ns) {
+              const created = await (await fetch(base, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ title: "RATE_LIMIT" }),
+              })).json();
+              if (!created.success) throw new Error(JSON.stringify(created.errors));
+              ns = created.result;
+            }
+            console.log("KV namespace", ns.id);
+            toml = toml
+              .replace("REPLACE_WITH_KV_ID", ns.id)
+              .replace("REPLACE_WITH_PREVIEW_KV_ID", ns.id);
+            fs.writeFileSync(file, toml);
+          })().catch((error) => {
+            console.error(error);
+            process.exit(1);
+          });
+          NODE
+
+      - name: Ensure R2 buckets
+        working-directory: source/worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+          (async () => {
+            for (const name of ["kamros-public", "kamros-private"]) {
+              const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/r2/buckets`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ name }),
+              });
+              const body = await res.json();
+              if (res.ok || /already exists|already owned/i.test(JSON.stringify(body))) {
+                console.log("bucket ready:", name);
+              } else {
+                throw new Error(`bucket ${name}: ${JSON.stringify(body.errors || body)}`);
+              }
+            }
+          })().catch((error) => {
+            console.error(error);
+            process.exit(1);
+          });
+          NODE
+
+      - name: Point worker at the project
+        working-directory: source/worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("fs");
+          let toml = fs.readFileSync("wrangler.toml", "utf8");
+          toml = toml
+            .replace(/SUPABASE_URL = ".*"/, `SUPABASE_URL = "${process.env.SUPA_URL}"`)
+            .replace(/SUPABASE_ANON_KEY = ".*"/, `SUPABASE_ANON_KEY = "${process.env.ANON_KEY}"`)
+            .replace(/ENVIRONMENT = ".*"/, 'ENVIRONMENT = "production"');
+          fs.writeFileSync("wrangler.toml", toml);
+          NODE
+
+      - name: Worker secrets
+        working-directory: source/worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          put() {
+            local key="$1"
+            local value="${!key}"
+            if [ -z "$value" ]; then
+              echo "skip $key"
+              return
+            fi
+            printf '%s' "$value" | npx wrangler secret put "$key" >/dev/null
+            echo "set $key"
+          }
+          put SUPABASE_SERVICE_KEY
+          put SUPABASE_JWT_SECRET
+          put GOOGLE_DRIVE_API_KEY
+
+      - name: Deploy
+        working-directory: source/worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx wrangler deploy 2>&1 | tee deploy.log
+          URL=$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' deploy.log | head -1 || true)
+          echo "WORKER_URL=$URL" >> "$GITHUB_ENV"
+          {
+            echo "### Worker deployed"
+            echo "- URL: ${URL:-not printed, open Workers and Pages in the dashboard}"
+            echo "- Next: set this URL as the KAMROS_WORKER_URL secret of this repository, then rebuild the app."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${WORKER_URL:-}" ]; then
+            exit 0
+          fi
+          curl -fsS --retry 5 --retry-delay 3 "$WORKER_URL/health"
+          echo
