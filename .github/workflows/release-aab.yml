@@ -44,8 +44,8 @@ jobs:
             echo "::error::PRIVATE_REPO_TOKEN is missing."
             exit 1
           fi
-          if [ -z "${{ secrets.KAMROS_KEYSTORE_B64 }}" ]; then
-            echo "::error::KAMROS_KEYSTORE_B64 is missing, cannot sign a release build."
+          if [ -z "${{ secrets.KAMROS_KEYSTORE_BASE64 }}" ]; then
+            echo "::error::KAMROS_KEYSTORE_BASE64 is missing, cannot sign a release build."
             exit 1
           fi
 
@@ -85,7 +85,7 @@ jobs:
       - name: Decode upload keystore
         shell: bash
         env:
-          KEYSTORE_B64: ${{ secrets.KAMROS_KEYSTORE_B64 }}
+          KEYSTORE_B64: ${{ secrets.KAMROS_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
           umask 077
