@@ -1,0 +1,112 @@
+name: Deploy admin web
+
+# Builds the KamRos admin console from the private source repository and
+# publishes the static export to GitHub Pages. Runs here (public repository)
+# because Actions is not available on the private repository. Only the built
+# static files are published; no source code is stored in this repository.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Branch, tag or commit in the private KamRos repository'
+        required: false
+        default: 'ui/premium-motion'
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
+env:
+  SOURCE_REPO: sketchnoobdeveloper/KamRos
+  SOURCE_DIR: source
+  SITE_BASE_PATH: /kamros-build
+
+jobs:
+  build:
+    name: Build static admin console
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Validate source token
+        shell: bash
+        env:
+          PRIVATE_REPO_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          if [ -z "${PRIVATE_REPO_TOKEN}" ]; then
+            echo "::error::PRIVATE_REPO_TOKEN is missing. Add a fine-grained PAT with Contents: read on ${SOURCE_REPO}."
+            exit 1
+          fi
+
+      - name: Checkout private source (read-only token)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ inputs.source_ref || 'main' }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: ${{ env.SOURCE_DIR }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: source/web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: source/web
+        run: npm ci --no-audit --no-fund
+
+      - name: Build static export
+        working-directory: source/web
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+          NEXT_PUBLIC_BASE_PATH: ${{ env.SITE_BASE_PATH }}
+          NEXT_PUBLIC_DEMO_MODE: "0"
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.KAMROS_SUPABASE_URL || 'https://keihxshxmkipgzmjmsdf.supabase.co' }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.KAMROS_ANON_KEY || 'sb_publishable_GSWf1GLO5szJTRr6KyG_BA_D4Ucpy5U' }}
+          NEXT_PUBLIC_WORKER_URL: ${{ secrets.KAMROS_WORKER_URL || 'https://kamros.workers.dev' }}
+          NEXT_PUBLIC_SITE_URL: https://sketchnoobdeveloper.github.io${{ env.SITE_BASE_PATH }}
+        run: npm run build
+
+      - name: Verify export
+        working-directory: source/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f out/index.html
+          test -f out/login/index.html
+          test -f out/admin/index.html
+          test -f out/robots.txt
+          grep -q "${SITE_BASE_PATH}/_next/" out/index.html
+          echo "### Admin console export" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Pages: $(find out -name '*.html' | wc -l) html files" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Size: $(du -sh out | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: source/web/out
+
+  deploy:
+    name: Publish to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
