@@ -60,6 +60,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0
 
+      - name: Register Bengali font with fontconfig
+        run: |
+          mkdir -p ~/.fonts
+          cp "${EBOOK_DIR}/fonts/NotoSansBengali-VF.ttf" ~/.fonts/
+          fc-cache -f
+          fc-list | grep -i "Noto Sans Bengali"
+
       - name: Install Python dependencies
         run: pip install -r ${{ env.EBOOK_DIR }}/layout/requirements.txt
 
