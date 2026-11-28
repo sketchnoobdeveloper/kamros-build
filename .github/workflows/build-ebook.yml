@@ -1,0 +1,92 @@
+name: Build Bengali Ebook PDF
+
+# This workflow lives in a PUBLIC repository and contains NO book content.
+# It checks out the private KamRos source repository with the same read-only
+# PRIVATE_REPO_TOKEN used by the other build workflows, builds the Bengali
+# ebook PDF and editable DOCX, and uploads only the finished artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Branch, tag or commit in the private KamRos repository'
+        required: false
+        default: 'main'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_REPO: sketchnoobdeveloper/KamRos
+  SOURCE_DIR: source
+  EBOOK_DIR: source/ebook
+
+jobs:
+  build-ebook:
+    name: Build ebook PDF and DOCX
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Validate read-only source token
+        shell: bash
+        env:
+          PRIVATE_REPO_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          if [ -z "${PRIVATE_REPO_TOKEN}" ]; then
+            echo "::error::PRIVATE_REPO_TOKEN is missing. Add a fine-grained PAT with Contents: read on ${SOURCE_REPO}."
+            exit 1
+          fi
+
+      - name: Checkout private source (read-only token)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ inputs.source_ref || 'main' }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: ${{ env.SOURCE_DIR }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install WeasyPrint system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0
+
+      - name: Install Python dependencies
+        run: pip install -r ${{ env.EBOOK_DIR }}/layout/requirements.txt
+
+      - name: Quality check manuscript
+        working-directory: ${{ env.EBOOK_DIR }}
+        run: python3 layout/qa_check.py
+
+      - name: Build PDF
+        working-directory: ${{ env.EBOOK_DIR }}
+        run: python3 layout/build_pdf.py
+
+      - name: Build editable DOCX
+        working-directory: ${{ env.EBOOK_DIR }}
+        run: python3 layout/build_docx.py
+
+      - name: Verify artifacts
+        shell: bash
+        run: |
+          ls -la "${EBOOK_DIR}/final_pdf"
+          test -s "${EBOOK_DIR}/final_pdf/Jouno_Jibone_Anun_Notunotto.pdf"
+          test -s "${EBOOK_DIR}/final_pdf/Editable_Manuscript.docx"
+
+      - name: Upload finished ebook artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bengali_Ebook_Final
+          path: |
+            ${{ env.EBOOK_DIR }}/final_pdf/*.pdf
+            ${{ env.EBOOK_DIR }}/final_pdf/*.docx
+          if-no-files-found: error
