@@ -132,8 +132,15 @@ jobs:
             -Dorg.gradle.parallel=false
         run: |
           set -euo pipefail
-          chmod +x ./gradlew
-          ./gradlew :app:bundleRelease --no-daemon --max-workers=2 --stacktrace
+          # The private repo does not vendor a Gradle wrapper, so fall back to
+          # the Gradle installed by gradle/actions/setup-gradle.
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD=./gradlew
+          else
+            GRADLE_CMD=gradle
+          fi
+          "$GRADLE_CMD" :app:bundleRelease --no-daemon --max-workers=2 --stacktrace
 
       - name: Collect artifacts
         shell: bash
