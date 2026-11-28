@@ -54,7 +54,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID SUPA_URL ANON_KEY SUPABASE_SERVICE_KEY SUPABASE_JWT_SECRET; do
+          # SUPABASE_JWT_SECRET is optional: the worker verifies tokens through
+          # the Supabase Auth API when no shared secret is configured.
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID SUPA_URL ANON_KEY SUPABASE_SERVICE_KEY; do
             if [ -z "${!name}" ]; then
               echo "::error::$name is missing. Add it in this repository under Settings > Secrets and variables > Actions."
               exit 1
