@@ -1,0 +1,75 @@
+name: Verify admin web build
+
+# Type checks and builds the static admin console from the private source
+# repository. Kept separate from the Vercel deployment so a failure can be
+# inspected from the Actions log.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Branch, tag or commit in the private KamRos repository'
+        required: false
+        default: 'main'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_REPO: sketchnoobdeveloper/KamRos
+  SOURCE_DIR: source
+
+jobs:
+  verify:
+    name: Build admin console
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Validate source token
+        shell: bash
+        env:
+          PRIVATE_REPO_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          if [ -z "${PRIVATE_REPO_TOKEN}" ]; then
+            echo "::error::PRIVATE_REPO_TOKEN is missing."
+            exit 1
+          fi
+
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ inputs.source_ref || 'main' }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: ${{ env.SOURCE_DIR }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: source/web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: source/web
+        run: npm ci --no-audit --no-fund
+
+      - name: Type check
+        working-directory: source/web
+        run: npm run typecheck
+
+      - name: Build static export
+        working-directory: source/web
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+          NEXT_PUBLIC_BASE_PATH: ""
+          NEXT_PUBLIC_DEMO_MODE: "0"
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.KAMROS_SUPABASE_URL || 'https://keihxshxmkipgzmjmsdf.supabase.co' }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.KAMROS_ANON_KEY || 'sb_publishable_GSWf1GLO5szJTRr6KyG_BA_D4Ucpy5U' }}
+          NEXT_PUBLIC_WORKER_URL: ${{ secrets.KAMROS_WORKER_URL || 'https://kamros.kamros.workers.dev' }}
+          NEXT_PUBLIC_SITE_URL: https://kamros.vercel.app
+        run: npm run build
