@@ -58,7 +58,7 @@ jobs:
       - name: Install WeasyPrint system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0
+          sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 fonts-noto-bengali
 
       - name: Install Python dependencies
         run: pip install -r ${{ env.EBOOK_DIR }}/layout/requirements.txt
