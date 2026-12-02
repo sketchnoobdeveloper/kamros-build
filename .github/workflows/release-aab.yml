@@ -238,7 +238,7 @@ jobs:
             - Signed arm64 APK for modern 64 bit devices
             - Signed armeabi-v7a APK for older 32 bit devices
             - Signed AAB for Play Console upload
-            - R8 mapping file for crash deobfuscation
+            - All APKs verified inside CI with apksigner against the KamRos upload key
 
             Reader
             - Swipe left for the next page, swipe right for the previous page
@@ -259,4 +259,3 @@ jobs:
           files: |
             out/*.apk
             out/*.aab
-            out/mapping-*.txt
