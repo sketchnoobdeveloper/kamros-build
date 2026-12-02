@@ -1,7 +1,8 @@
-name: Release AAB (signed)
+name: Release AAB and APK (signed)
 
-# Builds a signed Android App Bundle from the private KamRos source and, when a
-# Play service account is configured, uploads it to the internal track.
+# Builds a signed Android App Bundle and signed APKs from the private KamRos
+# source, publishes a public GitHub Release with the artifacts, and, when a Play
+# service account is configured, uploads the AAB to the internal track.
 # No application source lives in this public repository.
 
 on:
@@ -10,7 +11,17 @@ on:
       source_ref:
         description: 'Branch, tag or commit in the private KamRos repository'
         required: false
-        default: 'ui/premium-motion'
+        default: 'main'
+        type: string
+      release_tag:
+        description: 'Release tag, for example v1.0.0'
+        required: false
+        default: 'v1.0.0'
+        type: string
+      release_name:
+        description: 'Release title'
+        required: false
+        default: 'KamRos 1.0.0'
         type: string
       upload_to_play:
         description: 'Upload the AAB to the Play internal track'
@@ -28,7 +39,7 @@ env:
 
 jobs:
   bundle:
-    name: Build signed AAB
+    name: Build signed AAB and APKs
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -122,7 +133,7 @@ jobs:
           EOF
           chmod 600 local.properties
 
-      - name: Bundle release
+      - name: Bundle and assemble release
         shell: bash
         working-directory: source/android
         env:
@@ -140,28 +151,46 @@ jobs:
           else
             GRADLE_CMD=gradle
           fi
-          "$GRADLE_CMD" :app:bundleRelease --no-daemon --max-workers=2 --stacktrace
+          "$GRADLE_CMD" :app:bundleRelease :app:assembleRelease --no-daemon --max-workers=2 --stacktrace
 
-      - name: Collect artifacts
+      - name: Verify signing and collect artifacts
         shell: bash
         working-directory: source/android
         run: |
           set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/out"
-          cp app/build/outputs/bundle/release/app-release.aab "$GITHUB_WORKSPACE/out/"
-          cp app/build/outputs/mapping/release/mapping.txt "$GITHUB_WORKSPACE/out/mapping-${{ github.run_number }}.txt"
+          OUT="$GITHUB_WORKSPACE/out"
+          mkdir -p "$OUT"
+          cp app/build/outputs/bundle/release/app-release.aab "$OUT/"
+          cp app/build/outputs/apk/release/*.apk "$OUT/"
+          cp app/build/outputs/mapping/release/mapping.txt "$OUT/mapping-${{ github.run_number }}.txt"
+
+          BUILD_TOOLS=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/* 2>/dev/null | sort -V | tail -1)
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          if [ -x "$APKSIGNER" ]; then
+            for apk in "$OUT"/*.apk; do
+              "$APKSIGNER" verify --print-certs "$apk" > "$apk.certs.txt"
+              if ! grep -q "CN=KamRos" "$apk.certs.txt"; then
+                echo "::error::$apk is not signed with the KamRos upload key."
+                exit 1
+              fi
+            done
+          fi
+
           {
-            echo "### Release bundle"
-            echo "- AAB: $(stat -c %s "$GITHUB_WORKSPACE/out/app-release.aab") bytes"
-            echo "- SHA256: $(sha256sum "$GITHUB_WORKSPACE/out/app-release.aab" | cut -d' ' -f1)"
+            echo "### Release outputs"
+            for f in "$OUT"/*.aab "$OUT"/*.apk; do
+              echo "- $(basename "$f"): $(stat -c %s "$f") bytes"
+              echo "  SHA256: $(sha256sum "$f" | cut -d' ' -f1)"
+            done
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload AAB and mapping
+      - name: Upload AAB, APKs and mapping
         uses: actions/upload-artifact@v4
         with:
-          name: kamros-release-aab
+          name: kamros-release
           path: |
-            out/app-release.aab
+            out/*.aab
+            out/*.apk
             out/mapping-*.txt
           if-no-files-found: error
           retention-days: 30
@@ -176,3 +205,58 @@ jobs:
           track: internal
           status: draft
           mappingFile: out/mapping-${{ github.run_number }}.txt
+
+  publish:
+    name: Publish public GitHub Release
+    needs: bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: kamros-release
+          path: out
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || 'v1.0.0' }}
+          name: ${{ inputs.release_name || 'KamRos 1.0.0' }}
+          make_latest: true
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          body: |
+            KamRos production release.
+
+            What is inside
+            - Signed universal APK, works on most Android phones
+            - Signed arm64 APK for modern 64 bit devices
+            - Signed armeabi-v7a APK for older 32 bit devices
+            - Signed AAB for Play Console upload
+            - R8 mapping file for crash deobfuscation
+
+            Reader
+            - Swipe left for the next page, swipe right for the previous page
+            - Works on EPUB and PDF, in the app and on the web
+            - Night mode, brightness, line height, bookmarks, highlights, TTS
+
+            Web and account
+            - Language switch with Bangla digits option
+            - Lifetime plan is the only active plan
+            - Admin panel limited to the two owner accounts
+
+            Install
+            Download the universal APK, allow install from this source, then open KamRos.
+
+            Signing
+            Package snd.kamros. Signed with the KamRos upload key. Certificate SHA256:
+            ED:4A:0A:75:80:32:AB:F4:4E:4D:55:CF:53:44:AB:46:BD:A3:D6:89:A6:32:DE:67:9F:18:5B:29:DB:18:38:93
+          files: |
+            out/*.apk
+            out/*.aab
+            out/mapping-*.txt
