@@ -16,12 +16,12 @@ on:
       release_tag:
         description: 'Release tag, for example v1.1.0'
         required: false
-        default: 'v1.2.0'
+        default: 'v1.2.1'
         type: string
       release_name:
         description: 'Release title'
         required: false
-        default: 'KamRos 1.2.0'
+        default: 'KamRos 1.2.1'
         type: string
       upload_to_play:
         description: 'Upload the AAB to the Play internal track'
