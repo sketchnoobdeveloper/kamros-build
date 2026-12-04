@@ -16,12 +16,12 @@ on:
       release_tag:
         description: 'Release tag, for example v1.1.0'
         required: false
-        default: 'v1.1.0'
+        default: 'v1.2.0'
         type: string
       release_name:
         description: 'Release title'
         required: false
-        default: 'KamRos 1.1.0'
+        default: 'KamRos 1.2.0'
         type: string
       upload_to_play:
         description: 'Upload the AAB to the Play internal track'
@@ -224,8 +224,8 @@ jobs:
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag || 'v1.1.0' }}
-          name: ${{ inputs.release_name || 'KamRos 1.1.0' }}
+          tag_name: ${{ inputs.release_tag || 'v1.2.0' }}
+          name: ${{ inputs.release_name || 'KamRos 1.2.0' }}
           make_latest: true
           draft: false
           prerelease: false
@@ -249,6 +249,14 @@ jobs:
             - Language switch with Bangla digits option
             - Lifetime plan is the only active plan
             - Admin panel limited to the two owner accounts
+
+            Payment receiving
+            - Every mobile money method can be paused or resumed from the admin panel
+            - Readers see why a method is unavailable and when it returns
+            - Optional auto resume time, daily receiving window, amount limits and monthly cap
+            - Method level stats for today, this month and pending proofs
+            - Clearer proof flow with sender number and transaction ID checks
+            - Proofs stay reviewable even if a method goes offline after the reader pays
 
             Install
             Download the universal APK, allow install from this source, then open KamRos.
