@@ -1,8 +1,9 @@
 name: Release AAB and APK (signed)
 
 # Builds a signed Android App Bundle and signed APKs from the private KamRos
-# source, publishes a public GitHub Release with the artifacts, and, when a Play
-# service account is configured, uploads the AAB to the internal track.
+# source, publishes a public GitHub Release with the artifacts only when the
+# publish_release input is enabled, and, when a Play service account is
+# configured, uploads the AAB to the internal track.
 # No application source lives in this public repository.
 
 on:
@@ -23,6 +24,11 @@ on:
         required: false
         default: 'KamRos 1.2.1'
         type: string
+      publish_release:
+        description: 'Publish a public GitHub Release, keep off for internal builds'
+        required: false
+        default: false
+        type: boolean
       upload_to_play:
         description: 'Upload the AAB to the Play internal track'
         required: false
@@ -209,6 +215,7 @@ jobs:
   publish:
     name: Publish public GitHub Release
     needs: bundle
+    if: ${{ inputs.publish_release }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
