@@ -1,0 +1,58 @@
+name: Set book upload limit
+
+# One-off maintenance job: raise the book-files bucket cap to 150 MB through the
+# Storage admin API. The project-wide storage limit must be at least 150 MB too.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  set-limit:
+    name: Update book-files bucket limit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Show current bucket limit
+        shell: bash
+        env:
+          SUPA_URL: ${{ secrets.KAMROS_SUPABASE_URL }}
+          SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPA_URL}" ] || [ -z "${SERVICE_KEY}" ]; then
+            echo "::error::KAMROS_SUPABASE_URL or SUPABASE_SERVICE_KEY is missing."
+            exit 1
+          fi
+          curl -sS "${SUPA_URL}/storage/v1/bucket/book-files" \
+            -H "apikey: ${SERVICE_KEY}" \
+            -H "Authorization: Bearer ${SERVICE_KEY}" \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); print('before', {'id': d.get('id'), 'public': d.get('public'), 'file_size_limit': d.get('file_size_limit')})"
+
+      - name: Raise the bucket limit to 150 MB
+        shell: bash
+        env:
+          SUPA_URL: ${{ secrets.KAMROS_SUPABASE_URL }}
+          SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          set -euo pipefail
+          curl -sS -X PUT "${SUPA_URL}/storage/v1/bucket/book-files" \
+            -H "apikey: ${SERVICE_KEY}" \
+            -H "Authorization: Bearer ${SERVICE_KEY}" \
+            -H "Content-Type: application/json" \
+            -d '{"id":"book-files","name":"book-files","public":true,"file_size_limit":157286400}'
+
+      - name: Show the new bucket limit
+        shell: bash
+        env:
+          SUPA_URL: ${{ secrets.KAMROS_SUPABASE_URL }}
+          SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          set -euo pipefail
+          curl -sS "${SUPA_URL}/storage/v1/bucket/book-files" \
+            -H "apikey: ${SERVICE_KEY}" \
+            -H "Authorization: Bearer ${SERVICE_KEY}" \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); print('after', {'id': d.get('id'), 'public': d.get('public'), 'file_size_limit': d.get('file_size_limit')})"
