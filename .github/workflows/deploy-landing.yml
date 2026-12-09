@@ -87,6 +87,9 @@ jobs:
         run: |
           set -euo pipefail
           TARGET="${SITE_URL:-https://kamros.pages.dev}"
-          curl -fsS --retry 5 --retry-delay 3 "$TARGET" -o page.html
+          # The edge certificate can lag a few seconds behind a brand new
+          # project, so retry on TLS and connection errors too.
+          curl -fsS --max-time 30 --retry 6 --retry-delay 5 --retry-all-errors \
+            "$TARGET" -o page.html
           grep -qi "kamros" page.html
           echo "served $TARGET"
