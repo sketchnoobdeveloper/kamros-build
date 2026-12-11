@@ -276,7 +276,11 @@ jobs:
           APP_MODULE: ${{ steps.detect.outputs.app_module }}
         run: |
           set -euo pipefail
-          APK=$(find "source/$GRADLE_ROOT/$APP_MODULE/build/outputs/apk/debug" -type f -name '*.apk' | head -1)
+          APK_DIR="source/$GRADLE_ROOT/$APP_MODULE/build/outputs/apk/debug"
+          APK=$(find "$APK_DIR" -type f -name '*-universal-debug.apk' | head -1)
+          if [ -z "$APK" ]; then
+            APK=$(find "$APK_DIR" -type f -name '*.apk' -printf '%s %p\n' | sort -rn | head -1 | cut -d' ' -f2-)
+          fi
           if [ -z "$APK" ]; then
             echo "::error::No APK found to publish"
             exit 1
