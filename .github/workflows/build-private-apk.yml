@@ -16,7 +16,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   SOURCE_REPO: sketchnoobdeveloper/KamRos
@@ -268,6 +268,35 @@ jobs:
             ${{ steps.apk.outputs.glob }}
             ${{ steps.apk.outputs.glob_nested }}
           if-no-files-found: error
+
+      - name: Stage APK for direct download
+        shell: bash
+        env:
+          GRADLE_ROOT: ${{ steps.detect.outputs.gradle_root }}
+          APP_MODULE: ${{ steps.detect.outputs.app_module }}
+        run: |
+          set -euo pipefail
+          APK=$(find "source/$GRADLE_ROOT/$APP_MODULE/build/outputs/apk/debug" -type f -name '*.apk' | head -1)
+          if [ -z "$APK" ]; then
+            echo "::error::No APK found to publish"
+            exit 1
+          fi
+          cp "$APK" kamros.apk
+          ls -lh kamros.apk
+
+      # A release asset is the only anonymous direct download GitHub offers.
+      # The tag is fixed, so every build replaces the same kamros.apk file.
+      - name: Publish direct download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: KamRos app build
+          body: Latest Android build for direct install. Not a Play Store release.
+          draft: false
+          prerelease: false
+          make_latest: true
+          overwrite_files: true
+          files: kamros.apk
           retention-days: 14
 
   verify:
