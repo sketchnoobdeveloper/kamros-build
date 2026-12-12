@@ -210,6 +210,49 @@ jobs:
           kamros.updateUrl=${WORKER:-https://kamros.workers.dev}/update.json
           EOF
 
+      - name: Configure Gradle resilience
+        shell: bash
+        working-directory: source
+        env:
+          GRADLE_ROOT: ${{ steps.detect.outputs.gradle_root }}
+        run: |
+          set -euo pipefail
+          # Maven Central answers 429 to shared CI runners now and then. A
+          # read-through mirror is tried first and the origin stays as a
+          # fallback, so a throttle on one host cannot stop the build.
+          #
+          # The project runs with FAIL_ON_PROJECT_REPOS, so repositories are
+          # only touched on the settings object, never per project.
+          cat > "$GRADLE_ROOT/init.ci.gradle" <<'GRADLE'
+          def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+          def preferMirror = { handler, label ->
+            try {
+              def existing = handler.toList()
+              if (existing.any { it.name == "centralMirror" }) return
+              handler.clear()
+              handler.maven { name "centralMirror"; url mirror }
+              existing.each { handler.add(it) }
+            } catch (ignored) {
+              println "centralMirror setup skipped for ${label}: ${ignored}"
+            }
+          }
+
+          settingsEvaluated { settings ->
+            preferMirror(settings.pluginManagement.repositories, "plugins")
+            preferMirror(settings.dependencyResolutionManagement.repositories, "dependencies")
+          }
+          GRADLE
+
+          # Same knobs as real Gradle properties so they apply to every
+          # resolution even when a single-use daemon is started.
+          {
+            echo "org.gradle.internal.repository.max.retries=6"
+            echo "org.gradle.internal.repository.initial.backoff=2000"
+            echo "org.gradle.internal.http.connectionTimeout=60000"
+            echo "org.gradle.internal.http.socketTimeout=120000"
+          } >> "$GRADLE_ROOT/gradle.properties"
+
       - name: Build debug APK
         shell: bash
         working-directory: source
@@ -230,8 +273,33 @@ jobs:
           else
             GRADLE_CMD=gradle
           fi
-          "$GRADLE_CMD" "$ASSEMBLE_TASK" --no-daemon --max-workers=2 --stacktrace \
-            -Pkotlin.compiler.execution.strategy=in-process
+
+          # Retry the whole task: Gradle keeps the artifacts it already
+          # downloaded, so each attempt gets further than the last one.
+          attempt=1
+          while [ "$attempt" -le 4 ]; do
+            echo "::group::Gradle attempt ${attempt} of 4"
+            if "$GRADLE_CMD" "$ASSEMBLE_TASK" --no-daemon --max-workers=2 --stacktrace \
+                 --init-script init.ci.gradle \
+                 -Dorg.gradle.internal.repository.max.retries=6 \
+                 -Dorg.gradle.internal.repository.initial.backoff=2000 \
+                 -Dorg.gradle.internal.http.connectionTimeout=60000 \
+                 -Dorg.gradle.internal.http.socketTimeout=120000 \
+                 -Pkotlin.compiler.execution.strategy=in-process; then
+              echo "::endgroup::"
+              echo "Gradle succeeded on attempt ${attempt}"
+              exit 0
+            fi
+            echo "::endgroup::"
+            if [ "$attempt" -eq 4 ]; then
+              echo "::error::Gradle failed after 4 attempts"
+              exit 1
+            fi
+            backoff=$((attempt * 45))
+            echo "::warning::Gradle attempt ${attempt} failed, retrying in ${backoff}s"
+            sleep "$backoff"
+            attempt=$((attempt + 1))
+          done
 
       - name: Verify APK output
         id: apk
