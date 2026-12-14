@@ -137,7 +137,7 @@ jobs:
             echo "ndk_version=${NDK_VERSION}"
             echo "cmake_version=${CMAKE_VERSION}"
             echo "app_module=${APP_MODULE}"
-            echo "assemble_task=:${APP_MODULE}:assembleDebug"
+            echo "assemble_task=:${APP_MODULE}:assembleRelease"
           } >> "$GITHUB_OUTPUT"
 
           {
@@ -149,7 +149,7 @@ jobs:
             echo "- NDK: ${NDK_VERSION:-not required}"
             echo "- CMake: ${CMAKE_VERSION:-not required}"
             echo "- Android application module: ${APP_MODULE}"
-            echo "- Build task: :${APP_MODULE}:assembleDebug"
+            echo "- Build task: :${APP_MODULE}:assembleRelease"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up JDK ${{ steps.detect.outputs.java_version }}
@@ -253,13 +253,17 @@ jobs:
             echo "org.gradle.internal.http.socketTimeout=120000"
           } >> "$GRADLE_ROOT/gradle.properties"
 
-      - name: Build debug APK
+      - name: Build release APK
         shell: bash
         working-directory: source
         env:
           GRADLE_ROOT: ${{ steps.detect.outputs.gradle_root }}
           USE_WRAPPER: ${{ steps.detect.outputs.use_wrapper }}
           ASSEMBLE_TASK: ${{ steps.detect.outputs.assemble_task }}
+          KAMROS_KEYSTORE_BASE64: ${{ secrets.KAMROS_KEYSTORE_BASE64 }}
+          KAMROS_STORE_PASSWORD: ${{ secrets.KAMROS_STORE_PASSWORD }}
+          KAMROS_KEY_ALIAS: ${{ secrets.KAMROS_KEY_ALIAS }}
+          KAMROS_KEY_PASSWORD: ${{ secrets.KAMROS_KEY_PASSWORD }}
           GRADLE_OPTS: >-
             -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
             -Dorg.gradle.workers.max=2
@@ -267,6 +271,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GRADLE_ROOT"
+          printf '%s' "$KAMROS_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           if [ "$USE_WRAPPER" = "true" ]; then
             chmod +x ./gradlew
             GRADLE_CMD=./gradlew
@@ -285,7 +290,11 @@ jobs:
                  -Dorg.gradle.internal.repository.initial.backoff=2000 \
                  -Dorg.gradle.internal.http.connectionTimeout=60000 \
                  -Dorg.gradle.internal.http.socketTimeout=120000 \
-                 -Pkotlin.compiler.execution.strategy=in-process; then
+                 -Pkotlin.compiler.execution.strategy=in-process \
+                 -Pkamros.storeFile="$RUNNER_TEMP/release.jks" \
+                 -Pkamros.storePassword="$KAMROS_STORE_PASSWORD" \
+                 -Pkamros.keyAlias="$KAMROS_KEY_ALIAS" \
+                 -Pkamros.keyPassword="$KAMROS_KEY_PASSWORD"; then
               echo "::endgroup::"
               echo "Gradle succeeded on attempt ${attempt}"
               exit 0
@@ -310,12 +319,12 @@ jobs:
           APP_MODULE: ${{ steps.detect.outputs.app_module }}
         run: |
           set -euo pipefail
-          APK_DIR="$GRADLE_ROOT/$APP_MODULE/build/outputs/apk/debug"
+          APK_DIR="$GRADLE_ROOT/$APP_MODULE/build/outputs/apk/release"
           echo "APK search root: $(pwd)/$APK_DIR"
           find "$APK_DIR" -maxdepth 5 -type f 2>/dev/null | head -40 || true
           COUNT=$(find "$APK_DIR" -type f -name '*.apk' 2>/dev/null | wc -l)
           if [ "$COUNT" -eq 0 ]; then
-            echo "::error::No debug APK produced under $APK_DIR"
+            echo "::error::No release APK produced under $APK_DIR"
             exit 1
           fi
           {
@@ -422,3 +431,4 @@ jobs:
       - name: Compile ingest CLI
         working-directory: source/cli
         run: gradle --no-daemon build
+
